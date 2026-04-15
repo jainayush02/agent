@@ -1,0 +1,442 @@
+================================================================================
+         IT SERVICE DESK AI AGENT — COMPLETE PROJECT EXPLANATION
+================================================================================
+
+OBJECTIVE:
+----------
+This project is an AI-powered IT Service Desk Agent that helps employees
+resolve IT issues and answer procedure/policy questions. It is built using
+the Microsoft Agent Framework 1.0 (Python) with two demand-loaded "Skills"
+and uses RAG (Retrieval-Augmented Generation) over past incident history
+and procedure PDFs.
+
+The agent does three main things:
+  1. Resolves common IT issues faster by reusing solutions from past incidents
+  2. Auto-creates ServiceNow incidents when no good match exists
+  3. Answers "how-to/policy" questions from official procedure PDFs with citations
+
+
+================================================================================
+                        HOW THE AGENT WORKS
+================================================================================
+
+FLOW 1 — User reports an IT issue (e.g., "My Teams camera is not working"):
+  → Agent loads Skill 1 (incident-management)
+  → Extracts symptoms & environment from the user's message
+  → Searches ChromaDB vector store for similar past incidents
+  → If similarity score ≥ 0.75 → shows the known fix/workaround
+  → If score < 0.75 → creates a new ServiceNow ticket AND stores the
+    new incident in the vector DB (feedback loop — so it can help
+    future users with the same issue)
+
+FLOW 2 — User asks a policy/process question (e.g., "How to apply for leave?"):
+  → Agent loads Skill 2 (procedure-qa)
+  → Searches ChromaDB vector store of chunked procedure PDFs
+  → Returns step-by-step answer with citations (PDF name + page number)
+
+FLOW 3 — User asks about a ticket (e.g., "What's the status of INC0010001?"):
+  → Queries ServiceNow REST API for ticket status
+  → Returns current state, assigned team, and updates
+
+
+================================================================================
+                      TECHNOLOGY STACK
+================================================================================
+
+• Microsoft Agent Framework 1.0  — Agent orchestration + skill loading
+• OpenAIChatCompletion           — LLM client (connects to YOUR custom endpoint)
+• ChromaDB                       — Local vector database for RAG
+• sentence-transformers          — Local embedding model (all-MiniLM-L6-v2)
+• ServiceNow REST Table API      — Incident ticket CRUD operations
+• Streamlit                      — Web-based chat UI
+• pypdf                          — PDF text extraction
+• python-dotenv                  — Environment variable management
+
+
+================================================================================
+                    FILE-BY-FILE EXPLANATION
+================================================================================
+
+PROJECT ROOT
+─────────────────────────────────────────────────────────────────────
+
+📄 app.py  (MAIN ENTRY POINT)
+   ─────────────────────────────────────
+   The Streamlit web application — this is what you run to start the agent.
+   
+   Contains:
+   • Premium dark-themed chat UI with custom CSS (gradients, animations)
+   • Sidebar showing agent config, active skills, session stats, created tickets
+   • Chat interface where users type their IT issues or policy questions
+   • Intent detection logic — determines if the user's message is:
+     - An incident report → routes to incident search + ServiceNow
+     - A procedure question → routes to PDF search
+     - A ticket status check → routes to ServiceNow status API
+   • Response formatting with emoji, styled cards, and citations
+   • Session state management (chat history, created tickets counter)
+   
+   Run with: streamlit run app.py
+
+
+📄 agent_setup.py
+   ─────────────────────────────────────
+   Creates and configures the Microsoft Agent Framework agent.
+   
+   Contains:
+   • System instructions defining the agent's personality and routing rules
+   • OpenAIChatCompletion client setup with YOUR custom base_url and API key
+   • SkillsProvider initialization — scans the ./skills/ directory for SKILL.md files
+   • Tool function wrappers — wraps the raw Python tool functions into
+     JSON-serializable functions the agent can call via function calling
+   • Agent factory function create_agent() that assembles everything
+   
+   The five tools registered:
+   1. _tool_search_past_incidents  → searches ChromaDB incident vectors
+   2. _tool_create_servicenow_incident → creates ticket + stores in vector DB
+   3. _tool_get_incident_status → checks ticket status from ServiceNow
+   4. _tool_update_incident → adds comments/notes to existing ticket
+   5. _tool_search_procedures → searches ChromaDB PDF vectors
+
+
+📄 config.py
+   ─────────────────────────────────────
+   Central configuration module — loads all settings from the .env file.
+   
+   Exposes typed Python variables for:
+   • LLM_BASE_URL, LLM_API_KEY, LLM_MODEL — your custom LLM endpoint
+   • SERVICENOW_INSTANCE_URL, USERNAME, PASSWORD, MOCK — ServiceNow settings
+   • SIMILARITY_THRESHOLD (default 0.75) — minimum score to consider a match
+   • SEARCH_TOP_K (default 5) — number of results to retrieve from vector DB
+   • EMBEDDING_MODEL — which sentence-transformers model to use
+   • CHROMA_INCIDENTS_PATH, CHROMA_PROCEDURES_PATH — where vector DBs are stored
+   • DATA_INCIDENTS_DIR, DATA_PDFS_DIR — where raw source data lives
+
+
+📄 requirements.txt
+   ─────────────────────────────────────
+   Lists all Python package dependencies:
+   • agent-framework, agent-framework-openai — Microsoft Agent Framework
+   • openai — for AsyncOpenAI client with custom base_url
+   • chromadb — local vector database
+   • sentence-transformers — embedding model for RAG
+   • pypdf — PDF text extraction
+   • langchain-text-splitters — text chunking utility
+   • python-dotenv — loads .env files
+   • requests — HTTP calls to ServiceNow
+   • streamlit — web UI framework
+
+
+📄 .env.example
+   ─────────────────────────────────────
+   Template file showing all environment variables you need to configure.
+   Copy this to .env and fill in your actual values.
+   
+   Variables:
+   • CUSTOM_LLM_BASE_URL — your LLM API endpoint (e.g., http://localhost:8080/v1)
+   • CUSTOM_LLM_API_KEY — API key for your LLM
+   • CUSTOM_LLM_MODEL — model name your endpoint serves
+   • SERVICENOW_* — ServiceNow instance credentials
+   • SERVICENOW_MOCK=true — set to true for testing without real ServiceNow
+   • SIMILARITY_THRESHOLD — how similar a past incident must be to match (0-1)
+   • EMBEDDING_MODEL — sentence-transformers model name
+   • CHROMA_*_PATH — where to store vector databases
+
+
+📄 .env
+   ─────────────────────────────────────
+   YOUR actual configuration values (copied from .env.example).
+   This file is in .gitignore — never committed to version control.
+
+
+📄 .gitignore
+   ─────────────────────────────────────
+   Tells Git which files/folders to ignore:
+   • .env (secrets), vector_store/ (large binary data)
+   • __pycache__/, *.pyc (Python cache)
+   • data/ files (user-provided incident records and PDFs)
+
+
+📄 README.md
+   ─────────────────────────────────────
+   Project documentation with:
+   • Architecture diagram, feature overview
+   • Quick start guide (install, configure, ingest, run)
+   • Project structure overview
+   • Custom LLM configuration guide
+   • ServiceNow integration setup
+   • How to add new skills
+
+
+SKILLS DIRECTORY — skills/
+─────────────────────────────────────────────────────────────────────
+
+📄 skills/incident-management/SKILL.md
+   ─────────────────────────────────────
+   The "brain" of Skill 1 — Incident Management.
+   
+   Structure:
+   • YAML frontmatter: name, description (used by SkillsProvider to advertise
+     the skill to the agent — only ~100 tokens in the system prompt)
+   • Markdown instructions: loaded ON DEMAND only when the agent needs this skill
+   
+   The instructions tell the agent to:
+   Step 1: Extract symptoms, application, OS/device, error text from user message
+   Step 2: Call search_past_incidents tool with symptom-based query
+   Step 3: Evaluate similarity scores against threshold (0.75)
+   Step 4: If match → show known fix with incident reference
+           If no match → create ServiceNow ticket, return INC number
+   Step 5: Handle follow-ups (status checks, ticket updates)
+   
+   WHY SKILL.md? — The agent only loads these detailed instructions when
+   the user's query matches the skill's description. This keeps the prompt
+   small and behavior consistent (progressive disclosure pattern).
+
+
+📄 skills/procedure-qa/SKILL.md
+   ─────────────────────────────────────
+   The "brain" of Skill 2 — Procedure Q&A.
+   
+   Instructions tell the agent to:
+   Step 1: Understand the question (process, policy, form, timeline)
+   Step 2: Call search_procedures tool with the user's question
+   Step 3: Synthesize a step-by-step answer from retrieved chunks
+   Step 4: ALWAYS cite sources (PDF filename + page number + section)
+   Step 5: If no results found, say so honestly and suggest alternatives
+   
+   Enforces response format with: steps, required documents, timelines, citations.
+
+
+TOOLS DIRECTORY — tools/
+─────────────────────────────────────────────────────────────────────
+
+📄 tools/__init__.py
+   ─────────────────────────────────────
+   Package initializer (makes tools/ a Python package for imports).
+
+
+📄 tools/incident_search.py
+   ─────────────────────────────────────
+   Vector search tool for past incidents.
+   
+   Contains two main functions:
+   
+   1. search_past_incidents(query, top_k)
+      • Takes a natural language query (e.g., "Teams camera black screen")
+      • Embeds it using sentence-transformers model
+      • Queries ChromaDB "incidents" collection with cosine similarity
+      • Returns list of matches with: incident_number, short_description,
+        description, resolution_notes, category, priority, similarity_score
+      • Sorted by similarity (highest first)
+   
+   2. add_incident_to_store(incident_number, short_description, ...)
+      • Embeds and stores a SINGLE incident in the vector DB
+      • Called by the ServiceNow client after creating a new ticket
+      • THIS IS THE FEEDBACK LOOP — new incidents become searchable for future users
+   
+   Implementation details:
+   • Uses lazy-loaded singletons for the model and ChromaDB collection
+     (loaded once, reused across requests for performance)
+   • ChromaDB uses cosine distance; converted to similarity (1 - distance)
+   • Handles empty collections gracefully
+
+
+📄 tools/servicenow_client.py
+   ─────────────────────────────────────
+   ServiceNow REST API integration with automatic vector DB storage.
+   
+   THREE functions:
+   
+   1. create_servicenow_incident(short_description, description, urgency, ...)
+      • Creates a new incident ticket via POST to /api/now/table/incident
+      • Uses Basic Authentication (username/password)
+      • Returns the INC number, sys_id, state, created timestamp
+      • ⭐ FEEDBACK LOOP: After creating the ticket, automatically calls
+        add_incident_to_store() to embed and store it in ChromaDB
+      • Supports MOCK MODE (SERVICENOW_MOCK=true) — generates a fake INC
+        number without calling the real API. Perfect for testing.
+   
+   2. get_incident_status(incident_number)
+      • GET request to /api/now/table/incident?number=INC...
+      • Returns state, assigned_to, updated_on, resolution_notes
+      • Mock mode returns a sample "In Progress" response
+   
+   3. update_incident(incident_number, update_fields)
+      • PATCH request to update an existing incident
+      • First looks up the sys_id by INC number, then patches the record
+      • Used to add comments or work notes to tickets
+
+
+📄 tools/pdf_search.py
+   ─────────────────────────────────────
+   Vector search tool for procedure/policy PDFs.
+   
+   Contains:
+   
+   1. search_procedures(query, top_k)
+      • Takes a natural language question (e.g., "how to request a laptop")
+      • Embeds it and queries ChromaDB "procedures" collection
+      • Returns list of matching chunks with: content (actual text),
+        source_pdf (filename), page_number, chunk_index, similarity_score
+      • These chunks are used by the agent to build cited answers
+   
+   Same lazy-loading pattern as incident_search.py.
+
+
+INGESTION DIRECTORY — ingestion/
+─────────────────────────────────────────────────────────────────────
+
+These are OFFLINE scripts — you run them ONCE (or whenever data changes)
+to populate the vector databases. They are NOT used during normal agent operation.
+
+
+📄 ingestion/__init__.py
+   ─────────────────────────────────────
+   Package initializer.
+
+
+📄 ingestion/ingest_incidents.py
+   ─────────────────────────────────────
+   Reads incident records and stores them in ChromaDB.
+   
+   Run with: python -m ingestion.ingest_incidents
+   
+   What it does:
+   1. Scans data/incidents/ for JSON and CSV files
+   2. Loads all incident records from each file
+   3. For each incident, combines short_description + description +
+      resolution_notes into a single searchable document
+   4. Embeds the document using sentence-transformers
+   5. Upserts into ChromaDB "incidents" collection with metadata
+   
+   Handles both JSON (list of objects) and CSV (with headers) formats.
+   Normalizes field name variations (e.g., "title" vs "short_description").
+   Shows progress with emoji-formatted console output.
+
+
+📄 ingestion/ingest_pdfs.py
+   ─────────────────────────────────────
+   Reads PDFs, chunks them, and stores in ChromaDB.
+   
+   Run with: python -m ingestion.ingest_pdfs
+   
+   What it does:
+   1. Scans data/pdfs/ for .pdf files
+   2. For each PDF, extracts text page by page using pypdf
+   3. Chunks each page's text into overlapping segments:
+      • chunk_size=1000 characters
+      • chunk_overlap=150 characters
+      • Tries to split at paragraph/sentence boundaries
+   4. Embeds each chunk and stores in ChromaDB "procedures" collection
+   5. Stores metadata: source_pdf (filename), page_number, chunk_index
+   
+   The chunking is crucial for RAG quality — too large chunks lose precision,
+   too small chunks lose context. The overlap ensures no information is lost
+   at chunk boundaries.
+
+
+DATA DIRECTORY — data/
+─────────────────────────────────────────────────────────────────────
+
+📄 data/incidents/sample_incidents.json
+   ─────────────────────────────────────
+   20 realistic sample IT incidents for testing the RAG system.
+   
+   Each incident has:
+   • number: INC0010001 through INC0010020
+   • short_description: Brief title of the issue
+   • description: Detailed problem statement with environment info
+   • resolution_notes: Step-by-step fix that was applied
+   • category: Software / Hardware / Network / Access
+   • priority: 1 (High) / 2 (Medium) / 3 (Low)
+   
+   Covers common IT scenarios:
+   - Teams camera not working
+   - VPN disconnection issues
+   - Outlook sync problems
+   - Printer offline errors
+   - MFA push notification failures
+   - Laptop slow (100% disk usage)
+   - SharePoint 403 Forbidden
+   - SAP GUI login errors
+   - Audio echo in meetings
+   - Password reset / SSPR issues
+   - OneDrive storage full
+   - BSOD (Blue Screen of Death)
+   - Zoom screen share black screen
+   - Wi-Fi coverage issues
+   - Excel file corruption
+   - New employee account provisioning
+   - Citrix virtual desktop freezing
+   - DLP policy blocking emails
+   - Monitor not detected (docking station)
+   - ServiceNow approval stuck
+
+
+📁 data/pdfs/
+   ─────────────────────────────────────
+   Place your actual procedure/policy PDF documents here.
+   Then run: python -m ingestion.ingest_pdfs
+   Examples: IT_Password_Policy.pdf, Leave_Application_Process.pdf, etc.
+
+
+VECTOR STORE DIRECTORY — vector_store/
+─────────────────────────────────────────────────────────────────────
+
+📁 vector_store/incidents/
+   ChromaDB persistent storage for incident embeddings.
+   Auto-populated when you run ingest_incidents.py.
+   Also grows automatically when new tickets are created (feedback loop).
+
+📁 vector_store/procedures/
+   ChromaDB persistent storage for PDF chunk embeddings.
+   Auto-populated when you run ingest_pdfs.py.
+
+
+================================================================================
+                         HOW TO RUN
+================================================================================
+
+STEP 1: Install Dependencies
+   pip install -r requirements.txt
+
+STEP 2: Configure Environment
+   Copy .env.example to .env
+   Edit .env with your custom LLM endpoint and ServiceNow credentials
+   (Set SERVICENOW_MOCK=true if you don't have a live ServiceNow instance)
+
+STEP 3: Ingest Data
+   python -m ingestion.ingest_incidents    (loads sample_incidents.json → ChromaDB)
+   python -m ingestion.ingest_pdfs         (loads PDFs from data/pdfs/ → ChromaDB)
+
+STEP 4: Run the Agent
+   streamlit run app.py
+   (Opens in browser at http://localhost:8501)
+
+
+================================================================================
+                     KEY DESIGN DECISIONS
+================================================================================
+
+1. SKILL.md PATTERN (Progressive Disclosure)
+   Only skill names + descriptions are in the system prompt (~100 tokens each).
+   Full instructions are loaded ON DEMAND when the agent determines a query
+   matches a skill. This keeps prompts small and behavior consistent.
+
+2. FEEDBACK LOOP
+   Every new incident created via ServiceNow is automatically embedded and
+   stored in ChromaDB. Over time, the knowledge base grows organically —
+   each resolved ticket becomes a potential solution for future users.
+
+3. LOCAL EMBEDDINGS
+   Using sentence-transformers (all-MiniLM-L6-v2) locally — no API calls
+   needed for embeddings. Fast, free, and keeps data private.
+
+4. MOCK MODE
+   ServiceNow can run in mock mode (SERVICENOW_MOCK=true) for development
+   and testing without a live ServiceNow instance.
+
+5. CUSTOM LLM
+   The agent uses OpenAIChatCompletion with a custom base_url — works with
+   any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio, Azure OpenAI, etc).
+
+================================================================================
