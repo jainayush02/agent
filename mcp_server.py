@@ -11,13 +11,25 @@ Run standalone:
     python mcp_server.py
 """
 
-import json
 import os
+import sys
 from pathlib import Path
+from typing import Any, List, Dict
 
+# Fix sys.path for MCP subprocess execution
+sys.path.append(str(Path(__file__).parent))
+
+import json
+import warnings
 import requests
-from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
+from dotenv import load_dotenv
+
+# Suppress warnings to avoid breaking the MCP protocol on stdout
+warnings.filterwarnings("ignore")
+os.environ["PYTHONWARNINGS"] = "ignore"
+
+from incident_search import search_past_incidents as vector_search_incidents
 
 # ── Load environment ─────────────────────────────────────────────────────────
 load_dotenv(Path(__file__).parent / ".env")
@@ -37,7 +49,7 @@ FIELDS = "ticket_id,created_date,category,state,raised_by,resolved_by,short_desc
 
 # ── MCP Server ───────────────────────────────────────────────────────────────
 
-mcp = FastMCP("ServiceNow", json_response=True)
+mcp = FastMCP("ServiceNow")
 
 
 def _table_url(path: str = "") -> str:
@@ -64,27 +76,14 @@ def _normalize_record(data: dict) -> dict:
 
 
 @mcp.tool()
-def create_incident(
+async def create_incident(
     short_description: str,
     category: str = "Software",
-    state: str = "New",
+    state: str = "Pending",
     raised_by: str = "",
     resolution_notes: str = "",
 ) -> dict:
-    """
-    Create a new incident record in ServiceNow.
-
-    Args:
-        short_description: Brief title of the issue.
-        category: Software / Hardware / Network / Access.
-        state: New / In Progress / Resolved / Closed.
-        raised_by: Name or ID of the person reporting the issue.
-        resolution_notes: Initial resolution notes (if any).
-
-    Returns:
-        Dict with ticket_id, created_date, category, state, raised_by,
-        resolved_by, short_description, resolution_notes.
-    """
+    """Create a ServiceNow incident."""
     payload = {
         "short_description": short_description,
         "category": category,
@@ -108,16 +107,8 @@ def create_incident(
 
 
 @mcp.tool()
-def get_incident(ticket_id: str) -> dict:
-    """
-    Get the current status and details of a ServiceNow incident by ticket_id.
-
-    Args:
-        ticket_id: The ticket ID (e.g., INC0012345).
-
-    Returns:
-        Dict with all incident fields or an error message.
-    """
+async def get_incident(ticket_id: str) -> dict:
+    """Get incident details by ticket_id."""
     url = (
         f"{_table_url()}"
         f"?sysparm_query=ticket_id={ticket_id}"
@@ -140,7 +131,7 @@ def get_incident(ticket_id: str) -> dict:
 
 
 @mcp.tool()
-def update_incident(ticket_id: str, update_fields: dict) -> dict:
+async def update_incident(ticket_id: str, update_fields: dict) -> dict:
     """
     Update fields on an existing ServiceNow incident.
 
@@ -184,21 +175,16 @@ def update_incident(ticket_id: str, update_fields: dict) -> dict:
 
 
 @mcp.tool()
-def search_incidents(query: str, limit: int = 10) -> list:
-    """
-    Search incidents in ServiceNow using a text query on short_description.
-
-    Args:
-        query: Text to search in short_description field.
-        limit: Maximum number of results (default 10).
-
-    Returns:
-        List of matching incident dicts.
-    """
+async def search_incidents(query: str, limit: Any = 10) -> list:
+    """Search incidents by title."""
+    try:
+        lim = int(limit)
+    except (ValueError, TypeError):
+        lim = 10
     url = (
         f"{_table_url()}"
         f"?sysparm_query=short_descriptionLIKE{query}"
-        f"&sysparm_limit={limit}"
+        f"&sysparm_limit={lim}"
         f"&sysparm_fields={FIELDS}"
     )
     response = requests.get(
@@ -213,7 +199,7 @@ def search_incidents(query: str, limit: int = 10) -> list:
 
 
 @mcp.tool()
-def list_incidents(limit: int = 20, state: str = "") -> list:
+async def list_incidents(limit: Any = 20, state: str = "") -> list:
     """
     List recent incidents from ServiceNow, optionally filtered by state.
 
@@ -224,6 +210,10 @@ def list_incidents(limit: int = 20, state: str = "") -> list:
     Returns:
         List of incident dicts.
     """
+    try:
+        lim = int(limit)
+    except (ValueError, TypeError):
+        lim = 20
     query_parts = []
     if state:
         query_parts.append(f"state={state}")
@@ -232,7 +222,7 @@ def list_incidents(limit: int = 20, state: str = "") -> list:
     url = (
         f"{_table_url()}"
         f"?sysparm_query={query_str}"
-        f"&sysparm_limit={limit}"
+        f"&sysparm_limit={lim}"
         f"&sysparm_orderby=created_date"
         f"&sysparm_fields={FIELDS}"
     )
@@ -242,9 +232,21 @@ def list_incidents(limit: int = 20, state: str = "") -> list:
         headers=_HEADERS,
         timeout=30,
     )
-    response.raise_for_status()
-
     return [_normalize_record(r) for r in response.json().get("result", [])]
+
+
+@mcp.tool()
+async def search_past_incidents(query: str, top_k: Any = 3) -> list:
+    """Search vector DB for past incidents."""
+    try:
+        k = int(top_k)
+    except (ValueError, TypeError):
+        k = 3
+    print(f"MCP DEBUG: Searching for {query}", file=sys.stderr)
+    matches = vector_search_incidents(query, k)
+    if not matches:
+        return {"message": "No matching past incidents found for this symptom.", "matches": []}
+    return matches
 
 
 # ── Run ──────────────────────────────────────────────────────────────────────

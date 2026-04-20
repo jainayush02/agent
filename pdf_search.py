@@ -19,7 +19,16 @@ SEARCH_TOP_K = int(os.getenv("SEARCH_TOP_K", "5"))
 
 def search_procedures(query: str, top_k: int = None) -> List[Dict[str, Any]]:
     """Search for relevant procedure chunks matching the query."""
-    collection = get_collection("procedures", "CHROMA_PROCEDURES_PATH")
+    collection = get_collection("procedures")
+    return _search_collection(collection, query, top_k)
+
+def search_policies(query: str, top_k: int = None) -> List[Dict[str, Any]]:
+    """Search for relevant policy chunks matching the query."""
+    collection = get_collection("policies")
+    return _search_collection(collection, query, top_k)
+
+def _search_collection(collection, query: str, top_k: int = None) -> List[Dict[str, Any]]:
+    """Internal helper to search a ChromaDB collection."""
     k = top_k or SEARCH_TOP_K
     
     # ChromaDB handles embedding the query_text via embedding_func automatically

@@ -16,11 +16,11 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent / ".env")
 
 SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", "0.75"))
-SEARCH_TOP_K = int(os.getenv("SEARCH_TOP_K", "5"))
+SEARCH_TOP_K = int(os.getenv("SEARCH_TOP_K", "3"))
 
 def search_past_incidents(query: str, top_k: int = None) -> List[Dict[str, Any]]:
     """Search for incidents similar to the user's query."""
-    collection = get_collection("incidents", "CHROMA_INCIDENTS_PATH")
+    collection = get_collection("incidents")
     k = top_k or SEARCH_TOP_K
     
     # ChromaDB handles embedding the query_text via embedding_func automatically
@@ -40,9 +40,14 @@ def search_past_incidents(query: str, top_k: int = None) -> List[Dict[str, Any]]
         
         if similarity >= SIMILARITY_THRESHOLD:
             metadata = results["metadatas"][0][i]
+            res = metadata.get("resolution_notes", "")
+            if len(res) > 500:
+                res = res[:500] + "..."
             matches.append({
                 "similarity": round(similarity, 3),
-                **metadata
+                "ticket_id": metadata.get("ticket_id"),
+                "short_description": metadata.get("short_description"),
+                "resolution_notes": res
             })
             
     return matches

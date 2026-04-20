@@ -1,6 +1,7 @@
 # Microsoft Agent Framework
 agent-framework>=1.0.0
 agent-framework-openai>=1.0.0
+agent-framework-devui>=1.0.0b1
 
 # OpenAI SDK
 openai>=1.60.0

@@ -28,7 +28,6 @@ SERVICENOW_PASSWORD = os.getenv("SERVICENOW_PASSWORD", "")
 SERVICENOW_TABLE_NAME = os.getenv("SERVICENOW_TABLE_NAME", "incident")
 
 _root = Path(__file__).parent
-DATA_PDFS_DIR = str(_root / "data" / "pdfs")
 
 _HEADERS = {
     "Content-Type": "application/json",
@@ -50,8 +49,8 @@ def fetch_incidents_from_servicenow(limit: int = 500) -> list[dict]:
         f"&sysparm_orderby=created_date"
     )
 
-    print(f"  📡 Fetching from: {SERVICENOW_INSTANCE_URL}")
-    print(f"  📋 Table: {SERVICENOW_TABLE_NAME}")
+    print(f"  Fetching from: {SERVICENOW_INSTANCE_URL}")
+    print(f"  Table: {SERVICENOW_TABLE_NAME}")
 
     response = requests.get(
         url,
@@ -62,7 +61,7 @@ def fetch_incidents_from_servicenow(limit: int = 500) -> list[dict]:
     response.raise_for_status()
 
     records = response.json().get("result", [])
-    print(f"  ✅ Fetched {len(records)} records")
+    print(f"  Fetched {len(records)} records")
 
     incidents = []
     for r in records:
@@ -79,29 +78,35 @@ def fetch_incidents_from_servicenow(limit: int = 500) -> list[dict]:
 
     return incidents
 
-def ingest_incidents():
+def ingest_incidents() -> dict:
     """Fetch incidents from ServiceNow and store in ChromaDB."""
     print("=" * 60)
-    print("  📥  Incident Ingestion — ServiceNow → ChromaDB")
+    print("  Incident Ingestion -- ServiceNow -> ChromaDB")
     print("=" * 60)
 
-    incidents = fetch_incidents_from_servicenow()
+    try:
+        incidents = fetch_incidents_from_servicenow()
+    except Exception as e:
+        return {"status": "error", "message": f"Failed to fetch from ServiceNow: {str(e)}"}
+
     if not incidents:
-        print("\n  ⚠️  No incidents found in ServiceNow table.")
-        return
+        print("\n  No incidents found in ServiceNow table.")
+        return {"status": "success", "count": 0, "message": "No incidents found in ServiceNow."}
 
     # Use centralized collection getter
-    collection = get_collection("incidents", "CHROMA_INCIDENTS_PATH")
+    collection = get_collection("incidents")
 
     ids = []
     documents = []
     metadatas = []
 
+    seen_ids = set()
     for inc in incidents:
         ticket_id = inc["ticket_id"]
-        if not ticket_id or not inc.get("short_description"):
+        if not ticket_id or not inc.get("short_description") or ticket_id in seen_ids:
             continue
 
+        seen_ids.add(ticket_id)
         doc_text = f"{inc['short_description']}. {inc.get('resolution_notes', '')}"
         ids.append(ticket_id)
         documents.append(doc_text)
@@ -117,44 +122,58 @@ def ingest_incidents():
         })
 
     if ids:
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            metadatas=metadatas,
-        )
+        batch_size = 100
+        for i in range(0, len(ids), batch_size):
+            batch_ids = ids[i : i + batch_size]
+            batch_docs = documents[i : i + batch_size]
+            batch_metadatas = metadatas[i : i + batch_size]
+            collection.upsert(
+                ids=batch_ids,
+                documents=batch_docs,
+                metadatas=batch_metadatas,
+            )
 
-    print(f"\n  ✅ Stored {len(ids)} incidents in ChromaDB")
-    print(f"  📊 Collection size: {collection.count()}")
+    print(f"\n  Stored {len(ids)} incidents in ChromaDB")
+    print(f"  Collection size: {collection.count()}")
     print("=" * 60)
+    
+    return {
+        "status": "success",
+        "count_synced": len(ids),
+        "total_collection_size": collection.count(),
+        "message": f"Successfully pulled {len(ids)} incidents from ServiceNow to vector DB."
+    }
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  PDF INGESTION (PDFs → ChromaDB)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def ingest_pdfs():
-    """Read procedure PDFs, chunk them, and store in ChromaDB."""
+def ingest_pdfs(collection_name: str):
+    """Read PDFs, chunk them, and store in a specific ChromaDB collection."""
     print("=" * 60)
-    print("  📥  PDF Ingestion — Procedure Documents → ChromaDB")
+    print(f"  PDF Ingestion -- {collection_name.title()} Documents -> ChromaDB")
     print("=" * 60)
 
     from pypdf import PdfReader
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    pdf_dir = Path(DATA_PDFS_DIR)
+    # Map collection to directory name
+    dir_name = collection_name # "procedures" or "policies"
+    pdf_dir = Path(__file__).parent / "data" / dir_name
+    
     if not pdf_dir.exists():
         pdf_dir.mkdir(parents=True, exist_ok=True)
-        print(f"\n  ⚠️  Created empty PDF directory: {pdf_dir}")
+        print(f"\n  Created empty directory: {pdf_dir}")
         return
 
     pdf_files = list(pdf_dir.glob("*.pdf"))
     if not pdf_files:
-        print(f"\n  ⚠️  No PDF files found in: {pdf_dir}")
+        print(f"\n  No PDF files found in: {pdf_dir}")
         return
 
-    print(f"\n  📂 Found {len(pdf_files)} PDF(s)")
+    print(f"\n  Found {len(pdf_files)} PDF(s) in {dir_name}")
     
-    # Use centralized collection getter
-    collection = get_collection("procedures", "CHROMA_PROCEDURES_PATH")
+    collection = get_collection(collection_name)
 
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
@@ -164,7 +183,7 @@ def ingest_pdfs():
 
     total_chunks = 0
     for pdf_path in pdf_files:
-        print(f"\n  📄 Processing: {pdf_path.name}")
+        print(f"\n  Processing: {pdf_path.name}")
         reader = PdfReader(str(pdf_path))
         ids = []
         documents = []
@@ -177,7 +196,7 @@ def ingest_pdfs():
 
             chunks = splitter.split_text(text)
             for chunk_idx, chunk in enumerate(chunks):
-                doc_id = f"{pdf_path.stem}_p{page_num}_c{chunk_idx}"
+                doc_id = f"{collection_name}_{pdf_path.stem}_p{page_num}_c{chunk_idx}"
                 ids.append(doc_id)
                 documents.append(chunk)
                 metadatas.append({
@@ -187,16 +206,21 @@ def ingest_pdfs():
                 })
 
         if ids:
-            collection.upsert(
-                ids=ids,
-                documents=documents,
-                metadatas=metadatas,
-            )
+            batch_size = 100
+            for i in range(0, len(ids), batch_size):
+                batch_ids = ids[i : i + batch_size]
+                batch_docs = documents[i : i + batch_size]
+                batch_metas = metadatas[i : i + batch_size]
+                collection.upsert(
+                    ids=batch_ids,
+                    documents=batch_docs,
+                    metadatas=batch_metas,
+                )
             total_chunks += len(ids)
-            print(f"     ✅ Stored {len(ids)} chunks")
+            print(f"     Stored {len(ids)} chunks")
 
-    print(f"\n  ✅ Total chunks stored: {total_chunks}")
-    print(f"  📊 Collection size: {collection.count()}")
+    print(f"\n  Total chunks stored: {total_chunks}")
+    print(f"  Collection size: {collection.count()}")
     print("=" * 60)
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -206,14 +230,14 @@ def ingest_pdfs():
 def push_to_both(records: list[dict]):
     """Push a list of incident records to both ServiceNow and ChromaDB."""
     print("=" * 60)
-    print("  🚀 Dual Ingestion — Pushing to ServiceNow & ChromaDB")
+    print("  Dual Ingestion -- Pushing to ServiceNow & ChromaDB")
     print("=" * 60)
 
     # Use centralized collection getter
-    collection = get_collection("incidents", "CHROMA_INCIDENTS_PATH")
+    collection = get_collection("incidents")
 
     for record in records:
-        print(f"  👉 Processing: {record.get('short_description', 'No Title')}")
+        print(f"  Processing: {record.get('short_description', 'No Title')}")
         
         payload = {
             "short_description": record.get("short_description", ""),
@@ -236,9 +260,9 @@ def push_to_both(records: list[dict]):
             sn_data = response.json()["result"]
             ticket_id = sn_data.get("ticket_id", sn_data.get("number", "UNKNOWN"))
             created_date = sn_data.get("sys_created_on", "")
-            print(f"     ✅ ServiceNow: Created {ticket_id}")
+            print(f"     ServiceNow: Created {ticket_id}")
         except Exception as e:
-            print(f"     ❌ ServiceNow Error: {str(e)}")
+            print(f"     ServiceNow Error: {str(e)}")
             ticket_id = f"TEMP-{os.urandom(4).hex()}"
             created_date = ""
 
@@ -257,7 +281,7 @@ def push_to_both(records: list[dict]):
                 "resolution_notes": record.get("resolution_notes", "")
             }]
         )
-        print(f"     ✅ ChromaDB:  Indexed {ticket_id}")
+        print(f"     ChromaDB:  Indexed {ticket_id}")
 
     print("\n  🎉 Done!")
     print("=" * 60)
@@ -288,6 +312,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Ingest data into ServiceNow and ChromaDB")
     parser.add_argument("--pull", action="store_true", help="Fetch incidents FROM ServiceNow to ChromaDB")
     parser.add_argument("--pdfs", action="store_true", help="Ingest procedure PDFs")
+    parser.add_argument("--policies", action="store_true", help="Ingest policy PDFs")
     parser.add_argument("--sample", action="store_true", help="Push sample data to BOTH ServiceNow and ChromaDB")
     parser.add_argument("--all", action="store_true", help="Run pull and pdf ingestion")
 
@@ -295,11 +320,18 @@ if __name__ == "__main__":
 
     if args.sample:
         run_sample_ingest()
-    elif args.all or (not args.pull and not args.pdfs and not args.sample):
+    elif args.all:
         ingest_incidents()
-        print()
-        ingest_pdfs()
+        ingest_pdfs("procedures")
+        ingest_pdfs("policies")
     elif args.pull:
         ingest_incidents()
     elif args.pdfs:
-        ingest_pdfs()
+        ingest_pdfs("procedures")
+    elif args.policies:
+        ingest_pdfs("policies")
+    else:
+        # Default behavior: run all if no args
+        ingest_incidents()
+        ingest_pdfs("procedures")
+        ingest_pdfs("policies")
